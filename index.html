@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>畑の温湿度（試作）</title>
+<style>
+  :root { --fg:#1f2328; --mut:#656d76; --bg:#ffffff; --card:#f6f8fa; --line:#d0d7de; --acc:#1a7f37; --t:#cf222e; --h:#0969da; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e6edf3; --mut:#8d96a0; --bg:#0d1117; --card:#161b22; --line:#30363d; --acc:#3fb950; --t:#ff7b72; --h:#58a6ff; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.6 system-ui,-apple-system,"Hiragino Sans",sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width:720px; margin:0 auto; padding:16px; }
+  h1 { font-size:20px; margin:4px 0 12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; margin:12px 0; }
+  label { display:block; margin:6px 0; color:var(--mut); font-size:14px; }
+  select, input { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); }
+  button { font:inherit; padding:10px 16px; border:0; border-radius:8px; background:var(--acc); color:#fff; width:100%; margin-top:8px; }
+  button:disabled { opacity:.5; }
+  button.sub { background:var(--card); color:var(--fg); border:1px solid var(--line); }
+  #log { font:12px/1.5 ui-monospace,Menlo,monospace; white-space:pre-wrap; color:var(--mut); max-height:160px; overflow:auto; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; }
+  .row > * { flex:1 1 140px; }
+  .big { font-size:24px; font-weight:600; }
+  .mut { color:var(--mut); font-size:13px; }
+  progress { width:100%; height:10px; }
+  svg { width:100%; height:auto; display:block; }
+  .warn { color:var(--t); }
+</style>
+</head>
+<body>
+<main>
+  <h1>畑の温湿度（試作）</h1>
+  <p class="mut">SwitchBot 温湿度計の本体に残っている履歴を、Bluetooth で直接読み出します。iPhone では Bluefy などの Web Bluetooth 対応ブラウザで開いてください。非公式の方法なので、ファームウェアの更新で使えなくなることがあります。</p>
+
+  <div class="card">
+    <label>読み出す期間
+      <select id="hours">
+        <option value="1">直近 1 時間</option>
+        <option value="6" selected>直近 6 時間</option>
+        <option value="24">直近 24 時間</option>
+        <option value="168">直近 7 日</option>
+      </select>
+    </label>
+    <button id="go">温湿度計に接続して読み出す</button>
+    <progress id="prog" value="0" max="1" hidden></progress>
+    <div id="status" class="mut"></div>
+  </div>
+
+  <div class="card" id="result" hidden>
+    <div class="row">
+      <div><div class="mut">機種</div><div id="model"></div></div>
+      <div><div class="mut">件数</div><div id="count"></div></div>
+      <div><div class="mut">最新</div><div id="latest" class="big"></div></div>
+    </div>
+    <div id="chart"></div>
+    <div class="row">
+      <label>積算温度の基準温度（℃）<input id="base" type="number" value="10" step="0.5"></label>
+      <div><div class="mut">積算温度（日平均 − 基準）</div><div id="gdd" class="big"></div><div id="gddnote" class="mut"></div></div>
+    </div>
+    <button class="sub" id="csv">CSV で保存</button>
+  </div>
+
+  <div class="card"><div class="mut">ログ</div><div id="log"></div></div>
+</main>
+<script>
+"use strict";
+const SVC = "cba20d00-224d-11e6-9fb8-0002a5d5c51b";
+const WR  = "cba20002-224d-11e6-9fb8-0002a5d5c51b";
+const NT  = "cba20003-224d-11e6-9fb8-0002a5d5c51b";
+const $ = (id) => document.getElementById(id);
+let rows = [];      // {t: Date, temp: number, hum: number}
+let modelName = "";
+
+function log(s) { const el = $("log"); el.textContent += s + "\n"; el.scrollTop = el.scrollHeight; }
+function hex(u8) { return Array.from(u8, b => b.toString(16).padStart(2, "0")).join(""); }
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+// One request -> one notification (status byte first).
+class Link {
+  constructor(wr, nt) { this.wr = wr; this.nt = nt; this.waiter = null;
+    nt.addEventListener("characteristicvaluechanged", (e) => {
+      const v = new Uint8Array(e.target.value.buffer.slice(e.target.value.byteOffset, e.target.value.byteOffset + e.target.value.byteLength));
+      if (this.waiter) { const w = this.waiter; this.waiter = null; w(v); }
+    });
+  }
+  async cmd(bytes, timeoutMs = 3000) {
+    const p = new Promise((res, rej) => { this.waiter = res; setTimeout(() => { if (this.waiter === res) { this.waiter = null; rej(new Error("応答なし: " + hex(bytes))); } }, timeoutMs); });
+    const data = new Uint8Array(bytes);
+    if (this.wr.writeValueWithResponse) await this.wr.writeValueWithResponse(data); else await this.wr.writeValue(data);
+    return p;
+  }
+}
+
+const be = (u8, off, len) => { let v = 0; for (let i = 0; i < len; i++) v = v * 256 + u8[off + i]; return v; };
+function putBE(arr, v, len) { for (let i = len - 1; i >= 0; i--) arr.push(Math.floor(v / Math.pow(256, i)) % 256); }
+
+// Two readings in 5 bytes: T1 H1 (dec1<<4|dec2) T2 H2; T: bit7 = sign (1 = positive), bit6..0 = integer degC.
+function decodePairs(u8) {
+  const out = [];
+  for (let i = 0; i + 5 <= u8.length; i += 5) {
+    const t1 = u8[i], h1 = u8[i + 1], d = u8[i + 2], t2 = u8[i + 3], h2 = u8[i + 4];
+    out.push({ temp: ((t1 & 0x80) ? 1 : -1) * ((t1 & 0x7f) + (d >> 4) / 10), hum: h1 & 0x7f });
+    out.push({ temp: ((t2 & 0x80) ? 1 : -1) * ((t2 & 0x7f) + (d & 0x0f) / 10), hum: h2 & 0x7f });
+  }
+  return out;
+}
+
+async function run() {
+  if (!navigator.bluetooth) { $("status").innerHTML = '<span class="warn">このブラウザは Web Bluetooth に対応していません。iPhone では Bluefy などで開いてください。</span>'; return; }
+  $("go").disabled = true; rows = [];
+  let dev;
+  try {
+    dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [SVC] }], optionalServices: [SVC] });
+    $("status").textContent = "接続中: " + (dev.name || dev.id); log("device " + (dev.name || "") + " " + dev.id);
+    const gatt = await dev.gatt.connect();
+    const svc = await gatt.getPrimaryService(SVC);
+    const wr = await svc.getCharacteristic(WR), nt = await svc.getCharacteristic(NT);
+    await nt.startNotifications();
+    const link = new Link(wr, nt);
+
+    // 1) slots, newest first
+    const sl = await link.cmd([0x57, 0x0f, 0x3a]); log("slots " + hex(sl));
+    if (sl[0] !== 1) throw new Error("スロット一覧でエラー " + sl[0]);
+    const slots = Array.from(sl.slice(2));
+    // 2) first slot that has data
+    let slot = -1, info = null, wide = false;
+    for (const s of slots) {
+      const r = await link.cmd([0x57, 0x0f, 0x3b, s]); log("slot " + s + " " + hex(r));
+      if (r[0] !== 1) continue;
+      const w = r.length >= 15;                 // 'w' (outdoor): 4-byte count / index
+      const cnt = be(r, 9, w ? 4 : 2);
+      if (cnt > 0) { slot = s; wide = w; info = { oldest: be(r, 1, 4), newest: be(r, 5, 4), count: cnt, interval: be(r, w ? 13 : 11, 2) }; break; }
+    }
+    if (slot < 0) throw new Error("記録の入ったスロットがありません");
+    modelName = wide ? "4バイト形式（屋外用など）" : "2バイト形式（Meter など）";
+    log(`slot ${slot} count=${info.count} interval=${info.interval}s ${new Date(info.oldest * 1000).toLocaleString()} - ${new Date(info.newest * 1000).toLocaleString()}`);
+
+    // 3) read the last N readings, 6 at a time
+    const want = Math.min(info.count, Math.ceil(Number($("hours").value) * 3600 / info.interval));
+    let start = info.count - want; start -= start % 2;   // keep pairs aligned
+    const total = info.count - start;
+    $("prog").hidden = false; $("prog").max = total; $("prog").value = 0;
+    const t0 = performance.now();
+    for (let idx = start; idx < info.count; idx += 6) {
+      const n = Math.min(6, info.count - idx) + (Math.min(6, info.count - idx) % 2);
+      const req = [0x57, 0x0f, 0x3c, slot]; putBE(req, idx, wide ? 4 : 2); req.push(n);
+      let r;
+      for (let tries = 0; ; tries++) {
+        try { r = await link.cmd(req); break; } catch (e) { if (tries >= 2) throw e; log("再試行 " + idx); await sleep(200); }
+      }
+      if (r[0] !== 1) throw new Error(`読み出しエラー ${r[0]} (index ${idx})`);
+      decodePairs(r.slice(1)).forEach((v, k) => {
+        const i = idx + k; if (i < info.count) rows.push({ t: new Date((info.oldest + i * info.interval) * 1000), temp: v.temp, hum: v.hum });
+      });
+      $("prog").value = rows.length;
+      $("status").textContent = `読み出し中 ${rows.length} / ${total} 件`;
+    }
+    const sec = (performance.now() - t0) / 1000;
+    log(`read ${rows.length} rows in ${sec.toFixed(1)} s (${(rows.length / sec).toFixed(1)} rows/s)`);
+    $("status").textContent = `読み出し完了: ${rows.length} 件、${sec.toFixed(1)} 秒`;
+    gatt.disconnect();
+    show();
+  } catch (e) {
+    log("error " + e.message); $("status").innerHTML = '<span class="warn">' + e.message + "</span>";
+    try { if (dev && dev.gatt.connected) dev.gatt.disconnect(); } catch (_) {}
+  } finally { $("go").disabled = false; }
+}
+
+function show() {
+  if (!rows.length) return;
+  $("result").hidden = false;
+  $("model").textContent = modelName;
+  $("count").textContent = rows.length + " 件";
+  const last = rows[rows.length - 1];
+  $("latest").textContent = `${last.temp.toFixed(1)}℃ / ${last.hum}%`;
+  drawChart(); calcGdd();
+}
+
+function drawChart() {
+  const W = 680, H = 260, L = 40, R = 40, T = 10, B = 30;
+  const xs = rows.map(r => r.t.getTime()), x0 = xs[0], x1 = xs[xs.length - 1] || x0 + 1;
+  const tv = rows.map(r => r.temp), tmin = Math.floor(Math.min(...tv) - 1), tmax = Math.ceil(Math.max(...tv) + 1);
+  const X = t => L + (W - L - R) * (t - x0) / Math.max(1, x1 - x0);
+  const YT = v => T + (H - T - B) * (1 - (v - tmin) / Math.max(1, tmax - tmin));
+  const YH = v => T + (H - T - B) * (1 - v / 100);
+  const pt = (f, k) => rows.map(r => X(r.t.getTime()).toFixed(1) + "," + f(r[k]).toFixed(1)).join(" ");
+  let g = "";
+  for (let i = 0; i <= 4; i++) { const v = tmin + (tmax - tmin) * i / 4, y = YT(v);
+    g += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="var(--line)"/><text x="${L - 4}" y="${y + 4}" font-size="11" text-anchor="end" fill="var(--t)">${v.toFixed(0)}</text><text x="${W - R + 4}" y="${YH(100 * i / 4) + 4}" font-size="11" fill="var(--h)">${25 * i}</text>`; }
+  const fmt = d => `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  g += `<text x="${L}" y="${H - 8}" font-size="11" fill="var(--mut)">${fmt(rows[0].t)}</text><text x="${W - R}" y="${H - 8}" font-size="11" text-anchor="end" fill="var(--mut)">${fmt(rows[rows.length - 1].t)}</text>`;
+  $("chart").innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="温度と湿度の推移">${g}
+    <polyline fill="none" stroke="var(--h)" stroke-width="1.5" opacity=".7" points="${pt(YH, "hum")}"/>
+    <polyline fill="none" stroke="var(--t)" stroke-width="2" points="${pt(YT, "temp")}"/></svg>
+    <div class="mut"><span style="color:var(--t)">━ 温度（左軸 ℃）</span>　<span style="color:var(--h)">━ 湿度（右軸 %）</span></div>`;
+}
+
+// Growing degree days: sum over days of max(0, daily mean - base). Days with partial data are counted as partial.
+function calcGdd() {
+  const base = Number($("base").value);
+  const days = new Map();
+  for (const r of rows) { const k = r.t.toDateString(); const d = days.get(k) || { s: 0, n: 0 }; d.s += r.temp; d.n++; days.set(k, d); }
+  let sum = 0, partial = 0;
+  for (const d of days.values()) { sum += Math.max(0, d.s / d.n - base); }
+  const perDay = rows.length > 1 ? 86400000 / ((rows[rows.length - 1].t - rows[0].t) / (rows.length - 1)) : 0;
+  for (const d of days.values()) if (d.n < perDay * 0.9) partial++;
+  $("gdd").textContent = sum.toFixed(1) + " ℃・日";
+  $("gddnote").textContent = `${days.size} 日分` + (partial ? `（うち ${partial} 日はデータが一部だけ）` : "");
+}
+
+function saveCsv() {
+  const lines = ["datetime,temperature_c,humidity_pct"].concat(rows.map(r => {
+    const d = r.t, p = n => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())},${r.temp.toFixed(1)},${r.hum}`;
+  }));
+  const blob = new Blob(["﻿" + lines.join("\r\n") + "\r\n"], { type: "text/csv" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "switchbot_history.csv"; a.click();
+}
+
+$("go").addEventListener("click", run);
+$("base").addEventListener("input", () => rows.length && calcGdd());
+$("csv").addEventListener("click", saveCsv);
+if (!navigator.bluetooth) $("status").innerHTML = '<span class="warn">このブラウザは Web Bluetooth に対応していません。iPhone では Bluefy などで開いてください。</span>';
+</script>
+</body>
+</html>
