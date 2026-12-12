@@ -36,7 +36,7 @@
 <body>
 <main>
   <h1>畑の温湿度（試作）</h1>
-  <div class="mut">版: 2026-12-12f</div>
+  <div class="mut">版: 2026-12-12g</div>
   <p class="mut">SwitchBot 温湿度計の本体に残っている履歴を、Bluetooth で直接読み出して、この端末の中に保存します。iPhone では Bluefy などの Web Bluetooth 対応ブラウザで開いてください。非公式の方法なので、ファームウェアの更新で使えなくなることがあります。</p>
 
   <div class="card">
@@ -57,8 +57,10 @@
       </select>
     </label>
     <label style="color:var(--fg)"><input type="checkbox" id="all" checked> すべての Bluetooth 機器を一覧に出す（iPhone の Bluefy ではオンのまま）</label>
-    <div class="mut">温湿度計は一覧に名前が出ません。温湿度計のすぐ近くで、名前のない機器を上から順に試してください。違う機器なら、その旨が表示されます。</div>
-    <button id="add">温湿度計を追加</button>
+    <div class="mut">温湿度計は一覧に名前が出ません。温湿度計のすぐ近くで、名前のない機器を試してください。違う機器だった番号は下に記録されるので、一覧ではそれ以外を選んでください。</div>
+    <div id="tried" class="mut"></div>
+    <button id="auto" class="sub" hidden>前に選んだ機器から自動で探す</button>
+    <button id="add">温湿度計を追加（一覧から選ぶ）</button>
   </div>
 
   <div class="card" id="view" hidden>
@@ -115,6 +117,19 @@ function status(s, warn) { $("status").innerHTML = warn ? '<span class="warn">' 
 const pad = n => String(n).padStart(2, "0");
 const fmtDate = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const fmtTime = d => `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+const shortId = id => String(id).slice(0, 8);
+function loadNotMeter() { try { return JSON.parse(localStorage.getItem("notMeter") || "[]"); } catch (_) { return []; } }
+function markNotMeter(id) {
+  try { const a = loadNotMeter(); if (!a.includes(id)) { a.push(id); localStorage.setItem("notMeter", JSON.stringify(a.slice(-200))); } } catch (_) {}
+  renderTried();
+}
+function renderTried() {
+  const a = loadNotMeter();
+  $("tried").innerHTML = a.length ? "温湿度計ではなかった番号（選ばないでください）: <b>" + a.map(shortId).map(esc).join("、") + "</b>" + ' <button class="small sub" id="clearTried">記録を消す</button>' : "";
+  const b = document.getElementById("clearTried");
+  if (b) b.onclick = () => { try { localStorage.removeItem("notMeter"); } catch (_) {} renderTried(); };
+}
 
 // ---------------------------------------------------------------- storage (IndexedDB)
 let db;
@@ -185,14 +200,22 @@ function decodePairs(u8) {
   return out;
 }
 
-async function connect(dev) {
-  status("接続中…");
+function typedError(kind, msg) { const e = new Error(msg); e.kind = kind; return e; }
+async function connect(dev, timeoutMs = 15000) {
+  status(`接続中… (${shortId(dev.id)})`);
   log("step: connect " + dev.id);
+  let timer;
   const gatt = await Promise.race([dev.gatt.connect(),
-    new Promise((_, rej) => setTimeout(() => rej(new Error("15 秒以内に接続できませんでした。温湿度計に近づけて、もう一度試してください。")), 15000))]);
+    new Promise((_, rej) => { timer = setTimeout(() => rej(typedError("timeout", `${shortId(dev.id)} に ${timeoutMs / 1000} 秒以内に接続できませんでした。近くにないか、電波が弱いようです。`)), timeoutMs); })])
+    .catch(e => { try { dev.gatt.disconnect(); } catch (_) {} throw e; })   // cancel a pending connect on timeout
+    .finally(() => clearTimeout(timer));
   let svc;
   try { svc = await gatt.getPrimaryService(SVC); }
-  catch (e) { log("service error: " + errText(e)); try { gatt.disconnect(); } catch (_) {} throw new Error("選んだ機器は SwitchBot の温湿度計ではないようです。一覧の別の機器を選んでください。"); }
+  catch (e) {
+    log("service error: " + errText(e)); try { gatt.disconnect(); } catch (_) {}
+    markNotMeter(dev.id);
+    throw typedError("notmeter", `${shortId(dev.id)} は SwitchBot の温湿度計ではありませんでした（記録しました）。一覧で別の番号を選んでください。`);
+  }
   const wr = await svc.getCharacteristic(WR), nt = await svc.getCharacteristic(NT);
   await nt.startNotifications();
   return { gatt, link: new Link(wr, nt) };
@@ -243,8 +266,8 @@ async function readRange(link, info, start, devId) {
 }
 
 // Read everything newer than what we already have (or the first period for a new meter).
-async function readDevice(dev, rec, firstDays) {
-  const { gatt, link } = await connect(dev);
+async function readDevice(dev, rec, firstDays, timeoutMs) {
+  const { gatt, link } = await connect(dev, timeoutMs);
   try {
     const info = await slotInfo(link);
     log(`slot ${info.slot} count=${info.count} interval=${info.interval}s newest=${new Date(info.newest * 1000).toLocaleString()}`);
@@ -275,7 +298,7 @@ async function renderDevices() {
   const list = await getDevicesDb();
   if (!list.length) { $("view").hidden = true; return; }
   $("devs").innerHTML = list.map(d => `<div class="dev" data-id="${esc(d.id)}">
-      <div><b>${esc(d.name)}</b> <span class="mut">${d.kind === "w" ? "屋外用（1分間隔）" : "2分間隔"}</span></div>
+      <div><b>${esc(d.name)}</b> <span class="mut">${d.kind === "w" ? "屋外用（1分間隔）" : "2分間隔"}・番号 ${esc(shortId(d.id))}</span></div>
       <div class="mut">最終読み出し: ${d.lastRead ? fmtTime(new Date(d.lastRead)) : "-"}　記録の最新: ${d.lastTs ? fmtTime(new Date(d.lastTs * 1000)) : "-"}</div>
       <button class="small" data-act="read">続きを読み出す</button><button class="small sub" data-act="rename">名前を変える</button><button class="small sub" data-act="del">削除</button>
     </div>`).join("");
@@ -304,7 +327,7 @@ async function onDevAction(e) {
     let dev = known.get(id);
     if (!dev) {
       // This browser does not remember the permission: pick it again (the id may stay the same).
-      status("一覧からこの温湿度計をもう一度選んでください。");
+      status(`一覧から番号 ${shortId(id)} で始まる機器を選んでください。`);
       dev = await pick();
       if (dev.id !== id) throw new Error("選んだ機器は、この温湿度計ではありません（別の機器として登録するなら「温湿度計を追加」から）。");
     }
@@ -320,6 +343,35 @@ function pick() {
   const bt = navigator.bluetooth;
   if ($("all").checked) return bt.requestDevice({ acceptAllDevices: true, optionalServices: [SVC] });
   return bt.requestDevice({ filters: [{ manufacturerData: [{ companyIdentifier: 0x0969 }] }, { services: [0xfd3d] }], optionalServices: [SVC] });
+}
+
+// Try every device this browser already has permission for (Bluefy remembers devices picked before).
+async function onAuto() {
+  if (busy) return;
+  busy = true;
+  try {
+    await refreshKnown();
+    const regs = new Set((await getDevicesDb()).map(d => d.id)), bad = new Set(loadNotMeter());
+    const cands = [...known.values()].filter(d => !regs.has(d.id) && !bad.has(d.id));
+    log("auto candidates: " + cands.map(d => shortId(d.id)).join(" "));
+    if (!cands.length) { status("試せる機器がありません。「一覧から選ぶ」で追加してください。"); return; }
+    let found = 0, far = 0;
+    for (let i = 0; i < cands.length; i++) {
+      const dev = cands[i];
+      status(`自動で探しています ${i + 1} / ${cands.length}（${shortId(dev.id)}）`);
+      try {
+        const list = await getDevicesDb();
+        const r2 = await readDevice(dev, null, Number($("first").value), 10000);
+        r2.name = (r2.kind === "w" ? "屋外用" : "温湿度計") + " " + (list.length + 1); await putDevice(r2);
+        found++; $("vdev").value = dev.id; await renderDevices(); await showView(true);
+      } catch (e) {
+        log("auto " + shortId(dev.id) + ": " + errText(e));
+        if (e && e.kind === "timeout") far++;
+      }
+    }
+    status(found ? `温湿度計が ${found} 台見つかりました。` + (far ? `（つながらなかった機器 ${far} 台は、近くにないか電波が弱いものです）` : "")
+                 : `見つかりませんでした。` + (far ? `つながらなかった機器が ${far} 台あります。温湿度計のすぐ近くでもう一度試してください。` : "「一覧から選ぶ」で追加してください。"), !found);
+  } finally { busy = false; renderTried(); }
 }
 
 async function onAdd() {
@@ -446,6 +498,8 @@ async function onCopy() {
   $("copy").addEventListener("click", onCopy);
   try { db = await openDb(); } catch (e) { status("この端末に記録を保存できません: " + errText(e), true); return; }
   await refreshKnown();
+  if (navigator.bluetooth && navigator.bluetooth.getDevices) { $("auto").hidden = false; $("auto").addEventListener("click", onAuto); }
+  renderTried();
   await renderDevices();
   await showView(true);
 })();
