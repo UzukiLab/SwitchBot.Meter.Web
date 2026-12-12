@@ -41,6 +41,7 @@
         <option value="168">直近 7 日</option>
       </select>
     </label>
+    <label style="color:var(--fg)"><input type="checkbox" id="all"> 一覧に出ないときは、すべての Bluetooth 機器を表示する</label>
     <button id="go">温湿度計に接続して読み出す</button>
     <progress id="prog" value="0" max="1" hidden></progress>
     <div id="status" class="mut"></div>
@@ -105,12 +106,30 @@ function decodePairs(u8) {
   return out;
 }
 
+// SwitchBot meters advertise manufacturer data (company 0x0969, older firmware 0x0059) and
+// service data 0xFD3D (older 0x0D00); the 128-bit service UUID is usually not in the advertisement.
+async function pickDevice() {
+  const bt = navigator.bluetooth;
+  if ($("all").checked) { log("filter: all devices"); return bt.requestDevice({ acceptAllDevices: true, optionalServices: [SVC] }); }
+  const full = [
+    { manufacturerData: [{ companyIdentifier: 0x0969 }] },
+    { manufacturerData: [{ companyIdentifier: 0x0059 }] },
+    { services: [0xfd3d] }, { services: [0x0d00] }, { services: [SVC] },
+  ];
+  try { log("filter: manufacturer/service"); return await bt.requestDevice({ filters: full, optionalServices: [SVC] }); }
+  catch (e) {
+    if (e.name !== "TypeError") throw e;          // the browser does not know manufacturerData filters
+    log("filter: services only (" + e.message + ")");
+    return bt.requestDevice({ filters: [{ services: [0xfd3d] }, { services: [0x0d00] }, { services: [SVC] }], optionalServices: [SVC] });
+  }
+}
+
 async function run() {
   if (!navigator.bluetooth) { $("status").innerHTML = '<span class="warn">このブラウザは Web Bluetooth に対応していません。iPhone では Bluefy などで開いてください。</span>'; return; }
   $("go").disabled = true; rows = [];
   let dev;
   try {
-    dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [SVC] }], optionalServices: [SVC] });
+    dev = await pickDevice();
     $("status").textContent = "接続中: " + (dev.name || dev.id); log("device " + (dev.name || "") + " " + dev.id);
     const gatt = await dev.gatt.connect();
     const svc = await gatt.getPrimaryService(SVC);
