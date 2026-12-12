@@ -30,7 +30,7 @@
 <body>
 <main>
   <h1>畑の温湿度（試作）</h1>
-  <div class="mut">版: 2026-12-12d</div>
+  <div class="mut">版: 2026-12-12e</div>
   <p class="mut">SwitchBot 温湿度計の本体に残っている履歴を、Bluetooth で直接読み出します。iPhone では Bluefy などの Web Bluetooth 対応ブラウザで開いてください。非公式の方法なので、ファームウェアの更新で使えなくなることがあります。</p>
 
   <div class="card">
@@ -123,7 +123,7 @@ function decodePairs(u8) {
 // service data 0xFD3D (older 0x0D00); the 128-bit service UUID is usually not in the advertisement.
 async function pickDevice() {
   const bt = navigator.bluetooth;
-  if ($("all").checked) { log("filter: all devices"); return bt.requestDevice({ acceptAllDevices: true, optionalServices: [SVC, 0xfd3d, 0x180a, 0x1800] }); }
+  if ($("all").checked) { log("filter: all devices"); return bt.requestDevice({ acceptAllDevices: true, optionalServices: [SVC] }); }
   const full = [
     { manufacturerData: [{ companyIdentifier: 0x0969 }] },
     { manufacturerData: [{ companyIdentifier: 0x0059 }] },
