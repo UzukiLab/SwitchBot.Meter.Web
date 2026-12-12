@@ -36,7 +36,7 @@
 <body>
 <main>
   <h1>畑の温湿度（試作）</h1>
-  <div class="mut">版: 2026-12-12h</div>
+  <div class="mut">版: 2026-12-12i</div>
   <p class="mut">SwitchBot 温湿度計の本体に残っている履歴を、Bluetooth で直接読み出して、この端末の中に保存します。iPhone では Bluefy などの Web Bluetooth 対応ブラウザで開いてください。非公式の方法なので、ファームウェアの更新で使えなくなることがあります。</p>
 
   <div class="card">
@@ -57,7 +57,7 @@
       </select>
     </label>
     <label style="color:var(--fg)"><input type="checkbox" id="all" checked> すべての Bluetooth 機器を一覧に出す（iPhone の Bluefy ではオンのまま）</label>
-    <div class="mut">温湿度計は一覧に名前が出ません。温湿度計のすぐ近くで、名前のない機器を試してください。違う機器だった番号は下に記録されるので、一覧ではそれ以外を選んでください。</div>
+    <div class="mut">温湿度計は一覧に名前が出ません。温湿度計のすぐ近くで、名前のない機器を試してください。違う機器や、ほかの人の温湿度計の番号は下に記録されるので、一覧ではそれ以外を選んでください。見つかった温湿度計は、登録する前に最新の値を表示します。手元の温湿度計の画面と同じか確かめてください。</div>
     <div id="tried" class="mut"></div>
     <button id="auto" class="sub" hidden>前に選んだ機器から自動で探す</button>
     <button id="add">温湿度計を追加（一覧から選ぶ）</button>
@@ -126,7 +126,7 @@ function markNotMeter(id) {
 }
 function renderTried() {
   const a = loadNotMeter();
-  $("tried").innerHTML = a.length ? "温湿度計ではなかった番号（選ばないでください）: <b>" + a.map(shortId).map(esc).join("、") + "</b>" + ' <button class="small sub" id="clearTried">記録を消す</button>' : "";
+  $("tried").innerHTML = a.length ? "対象外の番号（温湿度計ではない機器や、ほかの人の温湿度計。選ばないでください）: <b>" + a.map(shortId).map(esc).join("、") + "</b>" + ' <button class="small sub" id="clearTried">記録を消す</button>' : "";
   const b = document.getElementById("clearTried");
   if (b) b.onclick = () => { try { localStorage.removeItem("notMeter"); } catch (_) {} renderTried(); };
 }
@@ -289,6 +289,17 @@ async function readDevice(dev, rec, firstDays, timeoutMs) {
   try {
     const info = await slotInfo(link);
     log(`slot ${info.slot} count=${info.count} interval=${info.interval}s newest=${new Date(info.newest * 1000).toLocaleString()}`);
+    if (!rec) {
+      // Make sure it is the user's own meter: show the newest reading and compare with the meter's display.
+      const idx = info.count - 2; const req = [0x57, 0x0f, 0x3c, info.slot]; putBE(req, idx, info.wide ? 4 : 2); req.push(2);
+      const r = await link.cmd(req);
+      const v = r[0] === 1 ? decodePairs(r.slice(1))[1] : null;
+      const ageMin = Math.round((Date.now() / 1000 - info.newest) / 60);
+      const when = fmtTime(new Date(info.newest * 1000));
+      const stale = ageMin > 30 ? `\n\n注意: 最新の記録が ${ageMin} 分前（${when}）です。記録が止まっているか、ほかの人の温湿度計かもしれません。` : "";
+      const msg = `番号 ${shortId(dev.id)} の温湿度計が見つかりました。\n最新の記録: ${v ? v.temp.toFixed(1) + "℃ / " + v.hum + "%" : "-"}（${when}）${stale}\n\n手元の温湿度計の画面の表示と同じですか？\n「OK」で登録、「キャンセル」でこの番号を対象外にします。`;
+      if (!confirm(msg)) { markNotMeter(dev.id); throw typedError("notmine", `${shortId(dev.id)} は対象外にしました。`); }
+    }
     if (!rec) {   // keep the meter registered even if the first read fails part way
       const n = (await getDevicesDb()).length + 1;
       rec = { id: dev.id, name: (info.wide ? "屋外用" : "温湿度計") + " " + n, kind: info.wide ? "w" : "T", interval: info.interval };
@@ -301,7 +312,9 @@ async function readDevice(dev, rec, firstDays, timeoutMs) {
     const r2 = Object.assign({ id: dev.id, name: "温湿度計" }, rec || {},
       { kind: info.wide ? "w" : "T", interval: info.interval, lastTs: res.info.newest, lastRead: Date.now() });
     await putDevice(r2);
-    status(res.total ? `読み出し完了: ${res.total} 件、${res.sec.toFixed(1)} 秒` : "新しい記録はありませんでした。");
+    const age = Math.round((Date.now() / 1000 - res.info.newest) / 60);
+    const warnStale = age > 30 ? `（注意: 温湿度計の最新の記録が ${age} 分前です。記録が止まっているか、時計がずれています）` : "";
+    status((res.total ? `読み出し完了: ${res.total} 件、${res.sec.toFixed(1)} 秒` : "新しい記録はありませんでした。") + warnStale, !!warnStale);
     return r2;
   } finally { try { gatt.disconnect(); } catch (_) {} $("prog").hidden = true; }
 }
@@ -342,8 +355,8 @@ async function onDevAction(e) {
     rec.name = name.slice(0, 40); await putDevice(rec); await renderDevices(); await showView(); return;
   }
   if (act === "del") {
-    if (!confirm(`「${rec.name}」と、この端末に保存した記録を削除します。温湿度計本体の記録は消えません。`)) return;
-    await deleteDevice(id); await renderDevices(); await showView(true); return;
+    if (!confirm(`「${rec.name}」と、この端末に保存した記録を削除し、この番号を対象外にします（自動で探すときに使いません）。温湿度計本体の記録は消えません。`)) return;
+    await deleteDevice(id); markNotMeter(id); await renderDevices(); await showView(true); return;
   }
   busy = true;
   try {
