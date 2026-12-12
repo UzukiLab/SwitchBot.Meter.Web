@@ -30,6 +30,7 @@
 <body>
 <main>
   <h1>畑の温湿度（試作）</h1>
+  <div class="mut">版: 2026-12-12c</div>
   <p class="mut">SwitchBot 温湿度計の本体に残っている履歴を、Bluetooth で直接読み出します。iPhone では Bluefy などの Web Bluetooth 対応ブラウザで開いてください。非公式の方法なので、ファームウェアの更新で使えなくなることがあります。</p>
 
   <div class="card">
@@ -74,6 +75,18 @@ let modelName = "";
 
 function log(s) { const el = $("log"); el.textContent += s + "\n"; el.scrollTop = el.scrollHeight; }
 function hex(u8) { return Array.from(u8, b => b.toString(16).padStart(2, "0")).join(""); }
+// Bluefy may reject with non-Error values: describe whatever we get.
+function errText(e) {
+  if (e === undefined) return "undefined";
+  if (e === null) return "null";
+  if (typeof e === "string") return e;
+  const parts = [];
+  if (e.name) parts.push(e.name);
+  if (e.message) parts.push(e.message);
+  if (e.code !== undefined) parts.push("code=" + e.code);
+  if (!parts.length) { try { parts.push(JSON.stringify(e)); } catch (_) { parts.push(String(e)); } }
+  return parts.join(": ");
+}
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 // One request -> one notification (status byte first).
@@ -118,7 +131,7 @@ async function pickDevice() {
   ];
   try { log("filter: manufacturer/service"); return await bt.requestDevice({ filters: full, optionalServices: [SVC] }); }
   catch (e) {
-    if (e.name !== "TypeError") throw e;          // the browser does not know manufacturerData filters
+    if (!e || e.name !== "TypeError") throw e;          // the browser does not know manufacturerData filters
     log("filter: services only (" + e.message + ")");
     return bt.requestDevice({ filters: [{ services: [0xfd3d] }, { services: [0x0d00] }, { services: [SVC] }], optionalServices: [SVC] });
   }
@@ -131,12 +144,17 @@ async function run() {
   try {
     dev = await pickDevice();
     $("status").textContent = "接続中: " + (dev.name || dev.id); log("device " + (dev.name || "") + " " + dev.id);
+    log("step: connect");
     const gatt = await dev.gatt.connect();
+    log("step: connected=" + gatt.connected + ", get service");
     let svc;
     try { svc = await gatt.getPrimaryService(SVC); }
-    catch (e) { gatt.disconnect(); throw new Error("選んだ機器は SwitchBot の温湿度計ではないようです。一覧の別の機器を選んでください。（" + e.message + "）"); }
+    catch (e) { log("service error: " + errText(e)); try { gatt.disconnect(); } catch (_) {} throw new Error("選んだ機器は SwitchBot の温湿度計ではないようです。一覧の別の機器を選んでください。（" + errText(e) + "）"); }
+    log("step: characteristics");
     const wr = await svc.getCharacteristic(WR), nt = await svc.getCharacteristic(NT);
+    log("step: notifications");
     await nt.startNotifications();
+    log("step: ready");
     const link = new Link(wr, nt);
 
     // 1) slots, newest first
@@ -182,7 +200,8 @@ async function run() {
     gatt.disconnect();
     show();
   } catch (e) {
-    log("error " + e.message); $("status").innerHTML = '<span class="warn">' + e.message + "</span>";
+    const msg = errText(e);
+    log("error " + msg); $("status").innerHTML = '<span class="warn">' + msg + "</span>";
     try { if (dev && dev.gatt.connected) dev.gatt.disconnect(); } catch (_) {}
   } finally { $("go").disabled = false; }
 }
