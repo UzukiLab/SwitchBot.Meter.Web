@@ -36,7 +36,7 @@
 <body>
 <main>
   <h1>畑の温湿度（試作）</h1>
-  <div class="mut">版: 2026-12-12g</div>
+  <div class="mut">版: 2026-12-12h</div>
   <p class="mut">SwitchBot 温湿度計の本体に残っている履歴を、Bluetooth で直接読み出して、この端末の中に保存します。iPhone では Bluefy などの Web Bluetooth 対応ブラウザで開いてください。非公式の方法なので、ファームウェアの更新で使えなくなることがあります。</p>
 
   <div class="card">
@@ -235,20 +235,38 @@ async function slotInfo(link) {
   throw new Error("記録の入ったスロットがありません");
 }
 
+async function readSlot(link, slot) {
+  const r = await link.cmd([0x57, 0x0f, 0x3b, slot]); log("slot " + slot + " " + hex(r));
+  if (r[0] !== 1) throw new Error("スロット情報でエラー " + r[0]);
+  const wide = r.length >= 15;
+  return { slot, wide, oldest: be(r, 1, 4), newest: be(r, 5, 4), count: be(r, 9, wide ? 4 : 2), interval: be(r, wide ? 13 : 11, 2) };
+}
+
 // Read from `start` (inclusive) to the newest reading. Timestamps are anchored to the newest reading.
 async function readRange(link, info, start, devId) {
   start = Math.max(0, start); start -= start % 2;
   const total = Math.max(0, info.count - start);
   $("prog").hidden = false; $("prog").max = Math.max(1, total); $("prog").value = 0;
-  const t0 = performance.now(); let done = 0, buf = [];
+  const t0 = performance.now(); let done = 0, buf = [], resync = 0;
   for (let idx = start; idx < info.count; idx += 6) {
-    const rem = info.count - idx; const n = Math.min(6, rem + (rem % 2));
+    // Readings come in pairs: at an odd tail, step back one so the last pair ends at the newest reading.
+    let rem = info.count - idx; if (rem < 6 && rem % 2) { idx -= 1; rem += 1; }
+    const n = Math.min(6, rem);
     const req = [0x57, 0x0f, 0x3c, info.slot]; putBE(req, idx, info.wide ? 4 : 2); req.push(n);
     let r;
     for (let tries = 0; ; tries++) {
       try { r = await link.cmd(req); break; } catch (e) { if (tries >= 2) throw e; log("retry " + idx); await sleep(200); }
     }
-    if (r[0] !== 1) { if (rem < n) break; throw new Error(`読み出しエラー ${r[0]}（位置 ${idx}）`); }
+    if (r[0] === 2 && resync < 5) {
+      // The meter drops its oldest records when full, so every index shifts down. Re-read the slot and shift ours.
+      resync++;
+      const ni = await readSlot(link, info.slot);
+      const added = Math.round((ni.newest - info.newest) / info.interval);
+      const erased = info.count + added - ni.count;
+      log(`resync: added=${added} erased=${erased} count ${info.count}->${ni.count}`);
+      info = ni; idx -= erased + 6; start -= erased; continue;    // loop adds 6 back
+    }
+    if (r[0] !== 1) throw new Error(`読み出しエラー ${r[0]}（位置 ${idx}）`);
     decodePairs(r.slice(1)).forEach((v, k) => {
       const i = idx + k; if (i >= info.count) return;
       buf.push({ ts: info.newest - (info.count - 1 - i) * info.interval, temp: v.temp, hum: v.hum });
@@ -262,7 +280,7 @@ async function readRange(link, info, start, devId) {
   if (buf.length) await putReadings(devId, buf);
   const sec = (performance.now() - t0) / 1000;
   log(`read ${total} rows in ${sec.toFixed(1)} s`);
-  return { total, sec };
+  return { total, sec, info };
 }
 
 // Read everything newer than what we already have (or the first period for a new meter).
@@ -271,12 +289,17 @@ async function readDevice(dev, rec, firstDays, timeoutMs) {
   try {
     const info = await slotInfo(link);
     log(`slot ${info.slot} count=${info.count} interval=${info.interval}s newest=${new Date(info.newest * 1000).toLocaleString()}`);
+    if (!rec) {   // keep the meter registered even if the first read fails part way
+      const n = (await getDevicesDb()).length + 1;
+      rec = { id: dev.id, name: (info.wide ? "屋外用" : "温湿度計") + " " + n, kind: info.wide ? "w" : "T", interval: info.interval };
+      await putDevice(rec); await renderDevices();
+    }
     let start;
     if (rec && rec.lastTs) start = info.count - Math.floor((info.newest - rec.lastTs) / info.interval);
     else start = info.count - Math.ceil(firstDays * DAY / info.interval);
     const res = await readRange(link, info, start, dev.id);
     const r2 = Object.assign({ id: dev.id, name: "温湿度計" }, rec || {},
-      { kind: info.wide ? "w" : "T", interval: info.interval, lastTs: info.newest, lastRead: Date.now() });
+      { kind: info.wide ? "w" : "T", interval: info.interval, lastTs: res.info.newest, lastRead: Date.now() });
     await putDevice(r2);
     status(res.total ? `読み出し完了: ${res.total} 件、${res.sec.toFixed(1)} 秒` : "新しい記録はありませんでした。");
     return r2;
@@ -360,9 +383,7 @@ async function onAuto() {
       const dev = cands[i];
       status(`自動で探しています ${i + 1} / ${cands.length}（${shortId(dev.id)}）`);
       try {
-        const list = await getDevicesDb();
-        const r2 = await readDevice(dev, null, Number($("first").value), 10000);
-        r2.name = (r2.kind === "w" ? "屋外用" : "温湿度計") + " " + (list.length + 1); await putDevice(r2);
+        await readDevice(dev, null, Number($("first").value), 10000);
         found++; $("vdev").value = dev.id; await renderDevices(); await showView(true);
       } catch (e) {
         log("auto " + shortId(dev.id) + ": " + errText(e));
@@ -383,7 +404,6 @@ async function onAdd() {
     const list = await getDevicesDb();
     const old = list.find(d => d.id === dev.id);
     const r2 = await readDevice(dev, old, Number($("first").value));
-    if (!old) { r2.name = (r2.kind === "w" ? "屋外用" : "温湿度計") + " " + (list.length + 1); await putDevice(r2); }
     known.set(dev.id, dev);
     $("vdev").value = dev.id;
     await renderDevices(); await showView(true);
