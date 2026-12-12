@@ -10,59 +10,82 @@
   * { box-sizing: border-box; }
   body { margin:0; font:16px/1.6 system-ui,-apple-system,"Hiragino Sans",sans-serif; color:var(--fg); background:var(--bg); }
   main { max-width:720px; margin:0 auto; padding:16px; }
-  h1 { font-size:20px; margin:4px 0 12px; }
+  h1 { font-size:20px; margin:4px 0 0; }
+  h2 { font-size:17px; margin:0 0 8px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; margin:12px 0; }
   label { display:block; margin:6px 0; color:var(--mut); font-size:14px; }
-  select, input { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); }
+  select, input { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); max-width:100%; }
   button { font:inherit; padding:10px 16px; border:0; border-radius:8px; background:var(--acc); color:#fff; width:100%; margin-top:8px; }
   button:disabled { opacity:.5; }
-  button.sub { background:var(--card); color:var(--fg); border:1px solid var(--line); }
+  button.sub { background:var(--bg); color:var(--fg); border:1px solid var(--line); }
+  button.small { width:auto; padding:6px 12px; margin:4px 4px 0 0; font-size:14px; }
   #log { font:12px/1.5 ui-monospace,Menlo,monospace; white-space:pre-wrap; color:var(--mut); max-height:160px; overflow:auto; }
   .row { display:flex; gap:12px; flex-wrap:wrap; }
   .row > * { flex:1 1 140px; }
   .big { font-size:24px; font-weight:600; }
   .mut { color:var(--mut); font-size:13px; }
+  .dev { border-top:1px solid var(--line); padding:8px 0; }
+  .dev:first-child { border-top:0; }
   progress { width:100%; height:10px; }
   svg { width:100%; height:auto; display:block; }
   .warn { color:var(--t); }
+  textarea { width:100%; height:120px; font:12px ui-monospace,Menlo,monospace; }
+  details summary { cursor:pointer; color:var(--mut); }
 </style>
 </head>
 <body>
 <main>
   <h1>畑の温湿度（試作）</h1>
-  <div class="mut">版: 2026-12-12e</div>
-  <p class="mut">SwitchBot 温湿度計の本体に残っている履歴を、Bluetooth で直接読み出します。iPhone では Bluefy などの Web Bluetooth 対応ブラウザで開いてください。非公式の方法なので、ファームウェアの更新で使えなくなることがあります。</p>
+  <div class="mut">版: 2026-12-12f</div>
+  <p class="mut">SwitchBot 温湿度計の本体に残っている履歴を、Bluetooth で直接読み出して、この端末の中に保存します。iPhone では Bluefy などの Web Bluetooth 対応ブラウザで開いてください。非公式の方法なので、ファームウェアの更新で使えなくなることがあります。</p>
 
   <div class="card">
-    <label>読み出す期間
-      <select id="hours">
-        <option value="1">直近 1 時間</option>
-        <option value="6" selected>直近 6 時間</option>
-        <option value="24">直近 24 時間</option>
-        <option value="168">直近 7 日</option>
-      </select>
-    </label>
-    <label style="color:var(--fg)"><input type="checkbox" id="all"> 一覧に出ないときは、すべての Bluetooth 機器を表示する</label>
-    <button id="go">温湿度計に接続して読み出す</button>
+    <h2>温湿度計</h2>
+    <div id="devs" class="mut">まだ登録されていません。下の「温湿度計を追加」から選んでください。</div>
     <progress id="prog" value="0" max="1" hidden></progress>
     <div id="status" class="mut"></div>
   </div>
 
-  <div class="card" id="result" hidden>
+  <div class="card">
+    <h2>温湿度計を追加</h2>
+    <label>最初に読み出す期間
+      <select id="first">
+        <option value="1">直近 1 日</option>
+        <option value="7" selected>直近 7 日</option>
+        <option value="30">直近 30 日</option>
+        <option value="999">本体にある全部（数分〜十数分）</option>
+      </select>
+    </label>
+    <label style="color:var(--fg)"><input type="checkbox" id="all" checked> すべての Bluetooth 機器を一覧に出す（iPhone の Bluefy ではオンのまま）</label>
+    <div class="mut">温湿度計は一覧に名前が出ません。温湿度計のすぐ近くで、名前のない機器を上から順に試してください。違う機器なら、その旨が表示されます。</div>
+    <button id="add">温湿度計を追加</button>
+  </div>
+
+  <div class="card" id="view" hidden>
+    <h2>記録</h2>
     <div class="row">
-      <div><div class="mut">機種</div><div id="model"></div></div>
+      <label>温湿度計<select id="vdev"></select></label>
+      <label>開始日<input type="date" id="from"></label>
+      <label>終了日<input type="date" id="to"></label>
+    </div>
+    <div class="row">
       <div><div class="mut">件数</div><div id="count"></div></div>
       <div><div class="mut">最新</div><div id="latest" class="big"></div></div>
     </div>
     <div id="chart"></div>
     <div class="row">
       <label>積算温度の基準温度（℃）<input id="base" type="number" value="10" step="0.5"></label>
-      <div><div class="mut">積算温度（日平均 − 基準）</div><div id="gdd" class="big"></div><div id="gddnote" class="mut"></div></div>
+      <div><div class="mut">積算温度（日平均 − 基準 の合計）</div><div id="gdd" class="big"></div><div id="gddnote" class="mut"></div></div>
     </div>
-    <button class="sub" id="csv">CSV で保存</button>
+    <button class="sub" id="csv">CSV を書き出す</button>
+    <div id="csvbox" hidden>
+      <div class="mut">ファイルの保存ができないブラウザでは、下の内容をコピーして使ってください。</div>
+      <button class="sub small" id="copy">コピー</button>
+      <textarea id="csvtext" readonly></textarea>
+    </div>
   </div>
 
-  <div class="card"><div class="mut">ログ</div><div id="log"></div></div>
+  <div class="card"><details><summary>ログ</summary><div id="log"></div></details></div>
 </main>
 <script>
 "use strict";
@@ -70,31 +93,76 @@ const SVC = "cba20d00-224d-11e6-9fb8-0002a5d5c51b";
 const WR  = "cba20002-224d-11e6-9fb8-0002a5d5c51b";
 const NT  = "cba20003-224d-11e6-9fb8-0002a5d5c51b";
 const $ = (id) => document.getElementById(id);
-let rows = [];      // {t: Date, temp: number, hum: number}
-let modelName = "";
+const DAY = 86400;
 
 function log(s) { const el = $("log"); el.textContent += s + "\n"; el.scrollTop = el.scrollHeight; }
 function hex(u8) { return Array.from(u8, b => b.toString(16).padStart(2, "0")).join(""); }
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 // Bluefy may reject with non-Error values: describe whatever we get.
 function errText(e) {
   if (e === undefined) return "undefined";
   if (e === null) return "null";
   if (typeof e === "string") return e;
-  const parts = [];
-  if (e.name) parts.push(e.name);
-  if (e.message) parts.push(e.message);
-  if (e.code !== undefined) parts.push("code=" + e.code);
-  if (!parts.length) { try { parts.push(JSON.stringify(e)); } catch (_) { parts.push(String(e)); } }
-  return parts.join(": ");
+  const p = [];
+  if (e.name) p.push(e.name);
+  if (e.message) p.push(e.message);
+  if (e.code !== undefined) p.push("code=" + e.code);
+  if (!p.length) { try { p.push(JSON.stringify(e)); } catch (_) { p.push(String(e)); } }
+  return p.join(": ");
 }
-function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function status(s, warn) { $("status").innerHTML = warn ? '<span class="warn">' + esc(s) + "</span>" : esc(s); }
+const pad = n => String(n).padStart(2, "0");
+const fmtDate = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const fmtTime = d => `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
-// One request -> one notification (status byte first).
+// ---------------------------------------------------------------- storage (IndexedDB)
+let db;
+function openDb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open("switchbot-meter-web", 1);
+    r.onupgradeneeded = () => {
+      const d = r.result;
+      d.createObjectStore("devices", { keyPath: "id" });
+      d.createObjectStore("readings", { keyPath: ["dev", "ts"] });
+    };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+function getAll(store, range) {
+  return new Promise((res, rej) => {
+    const q = db.transaction(store, "readonly").objectStore(store).getAll(range);
+    q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
+  });
+}
+function write(store, fn) {
+  return new Promise((res, rej) => {
+    const t = db.transaction(store, "readwrite"); fn(t.objectStore(store));
+    t.oncomplete = () => res(); t.onerror = () => rej(t.error);
+  });
+}
+const getDevicesDb = () => getAll("devices");
+const putDevice = (d) => write("devices", s => s.put(d));
+const putReadings = (dev, rows) => write("readings", s => { for (const r of rows) s.put({ dev, ts: r.ts, temp: r.temp, hum: r.hum }); });
+const getReadings = (dev, fromTs, toTs) => getAll("readings", IDBKeyRange.bound([dev, fromTs], [dev, toTs]));
+function deleteDevice(dev) {
+  return new Promise((res, rej) => {
+    const t = db.transaction(["devices", "readings"], "readwrite");
+    t.objectStore("devices").delete(dev);
+    t.objectStore("readings").delete(IDBKeyRange.bound([dev, 0], [dev, Number.MAX_SAFE_INTEGER]));
+    t.oncomplete = () => res(); t.onerror = () => rej(t.error);
+  });
+}
+
+// ---------------------------------------------------------------- BLE protocol (unofficial, read-only commands)
 class Link {
-  constructor(wr, nt) { this.wr = wr; this.nt = nt; this.waiter = null;
+  constructor(wr, nt) {
+    this.wr = wr; this.waiter = null;
     nt.addEventListener("characteristicvaluechanged", (e) => {
-      const v = new Uint8Array(e.target.value.buffer.slice(e.target.value.byteOffset, e.target.value.byteOffset + e.target.value.byteLength));
-      if (this.waiter) { const w = this.waiter; this.waiter = null; w(v); }
+      const v = e.target.value;
+      const u8 = new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+      if (this.waiter) { const w = this.waiter; this.waiter = null; w(u8); }
     });
   }
   async cmd(bytes, timeoutMs = 3000) {
@@ -104,10 +172,8 @@ class Link {
     return p;
   }
 }
-
 const be = (u8, off, len) => { let v = 0; for (let i = 0; i < len; i++) v = v * 256 + u8[off + i]; return v; };
 function putBE(arr, v, len) { for (let i = len - 1; i >= 0; i--) arr.push(Math.floor(v / Math.pow(256, i)) % 256); }
-
 // Two readings in 5 bytes: T1 H1 (dec1<<4|dec2) T2 H2; T: bit7 = sign (1 = positive), bit6..0 = integer degC.
 function decodePairs(u8) {
   const out = [];
@@ -119,107 +185,194 @@ function decodePairs(u8) {
   return out;
 }
 
-// SwitchBot meters advertise manufacturer data (company 0x0969, older firmware 0x0059) and
-// service data 0xFD3D (older 0x0D00); the 128-bit service UUID is usually not in the advertisement.
-async function pickDevice() {
-  const bt = navigator.bluetooth;
-  if ($("all").checked) { log("filter: all devices"); return bt.requestDevice({ acceptAllDevices: true, optionalServices: [SVC] }); }
-  const full = [
-    { manufacturerData: [{ companyIdentifier: 0x0969 }] },
-    { manufacturerData: [{ companyIdentifier: 0x0059 }] },
-    { services: [0xfd3d] }, { services: [0x0d00] }, { services: [SVC] },
-  ];
-  try { log("filter: manufacturer/service"); return await bt.requestDevice({ filters: full, optionalServices: [SVC] }); }
-  catch (e) {
-    if (!e || e.name !== "TypeError") throw e;          // the browser does not know manufacturerData filters
-    log("filter: services only (" + e.message + ")");
-    return bt.requestDevice({ filters: [{ services: [0xfd3d] }, { services: [0x0d00] }, { services: [SVC] }], optionalServices: [SVC] });
+async function connect(dev) {
+  status("接続中…");
+  log("step: connect " + dev.id);
+  const gatt = await Promise.race([dev.gatt.connect(),
+    new Promise((_, rej) => setTimeout(() => rej(new Error("15 秒以内に接続できませんでした。温湿度計に近づけて、もう一度試してください。")), 15000))]);
+  let svc;
+  try { svc = await gatt.getPrimaryService(SVC); }
+  catch (e) { log("service error: " + errText(e)); try { gatt.disconnect(); } catch (_) {} throw new Error("選んだ機器は SwitchBot の温湿度計ではないようです。一覧の別の機器を選んでください。"); }
+  const wr = await svc.getCharacteristic(WR), nt = await svc.getCharacteristic(NT);
+  await nt.startNotifications();
+  return { gatt, link: new Link(wr, nt) };
+}
+
+// Newest slot that has data.
+async function slotInfo(link) {
+  const sl = await link.cmd([0x57, 0x0f, 0x3a]); log("slots " + hex(sl));
+  if (sl[0] !== 1) throw new Error("スロット一覧でエラー " + sl[0]);
+  for (const s of Array.from(sl.slice(2))) {
+    const r = await link.cmd([0x57, 0x0f, 0x3b, s]); log("slot " + s + " " + hex(r));
+    if (r[0] !== 1) continue;
+    const wide = r.length >= 15;                 // outdoor meter: 4-byte count / index
+    const count = be(r, 9, wide ? 4 : 2);
+    if (count > 0) return { slot: s, wide, oldest: be(r, 1, 4), newest: be(r, 5, 4), count, interval: be(r, wide ? 13 : 11, 2) };
   }
+  throw new Error("記録の入ったスロットがありません");
 }
 
-async function run() {
-  if (!navigator.bluetooth) { $("status").innerHTML = '<span class="warn">このブラウザは Web Bluetooth に対応していません。iPhone では Bluefy などで開いてください。</span>'; return; }
-  $("go").disabled = true; rows = [];
-  let dev;
+// Read from `start` (inclusive) to the newest reading. Timestamps are anchored to the newest reading.
+async function readRange(link, info, start, devId) {
+  start = Math.max(0, start); start -= start % 2;
+  const total = Math.max(0, info.count - start);
+  $("prog").hidden = false; $("prog").max = Math.max(1, total); $("prog").value = 0;
+  const t0 = performance.now(); let done = 0, buf = [];
+  for (let idx = start; idx < info.count; idx += 6) {
+    const rem = info.count - idx; const n = Math.min(6, rem + (rem % 2));
+    const req = [0x57, 0x0f, 0x3c, info.slot]; putBE(req, idx, info.wide ? 4 : 2); req.push(n);
+    let r;
+    for (let tries = 0; ; tries++) {
+      try { r = await link.cmd(req); break; } catch (e) { if (tries >= 2) throw e; log("retry " + idx); await sleep(200); }
+    }
+    if (r[0] !== 1) { if (rem < n) break; throw new Error(`読み出しエラー ${r[0]}（位置 ${idx}）`); }
+    decodePairs(r.slice(1)).forEach((v, k) => {
+      const i = idx + k; if (i >= info.count) return;
+      buf.push({ ts: info.newest - (info.count - 1 - i) * info.interval, temp: v.temp, hum: v.hum });
+    });
+    done = Math.min(total, idx + n - start);
+    if (buf.length >= 600) { await putReadings(devId, buf); buf = []; }
+    $("prog").value = done;
+    const rate = done / Math.max(0.001, (performance.now() - t0) / 1000);
+    status(`読み出し中 ${done} / ${total} 件（残り約 ${Math.ceil((total - done) / Math.max(rate, 1))} 秒）`);
+  }
+  if (buf.length) await putReadings(devId, buf);
+  const sec = (performance.now() - t0) / 1000;
+  log(`read ${total} rows in ${sec.toFixed(1)} s`);
+  return { total, sec };
+}
+
+// Read everything newer than what we already have (or the first period for a new meter).
+async function readDevice(dev, rec, firstDays) {
+  const { gatt, link } = await connect(dev);
   try {
-    dev = await pickDevice();
-    $("status").textContent = "接続中: " + (dev.name || dev.id); log("device " + (dev.name || "") + " " + dev.id);
-    log("step: connect");
-    const gatt = await Promise.race([dev.gatt.connect(),
-      new Promise((_, rej) => setTimeout(() => rej(new Error("15 秒以内に接続できませんでした。温湿度計に近づけて、もう一度試してください。")), 15000))]);
-    log("step: connected=" + gatt.connected + ", get service");
-    let svc;
-    try { svc = await gatt.getPrimaryService(SVC); }
-    catch (e) { log("service error: " + errText(e));
-      try { const all = await gatt.getPrimaryServices(); log("services: " + (all.map(x => x.uuid).join(", ") || "(none)")); }
-      catch (e2) { log("services list error: " + errText(e2)); } try { gatt.disconnect(); } catch (_) {} throw new Error("選んだ機器は SwitchBot の温湿度計ではないようです。一覧の別の機器を選んでください。（" + errText(e) + "）"); }
-    log("step: characteristics");
-    const wr = await svc.getCharacteristic(WR), nt = await svc.getCharacteristic(NT);
-    log("step: notifications");
-    await nt.startNotifications();
-    log("step: ready");
-    const link = new Link(wr, nt);
-
-    // 1) slots, newest first
-    const sl = await link.cmd([0x57, 0x0f, 0x3a]); log("slots " + hex(sl));
-    if (sl[0] !== 1) throw new Error("スロット一覧でエラー " + sl[0]);
-    const slots = Array.from(sl.slice(2));
-    // 2) first slot that has data
-    let slot = -1, info = null, wide = false;
-    for (const s of slots) {
-      const r = await link.cmd([0x57, 0x0f, 0x3b, s]); log("slot " + s + " " + hex(r));
-      if (r[0] !== 1) continue;
-      const w = r.length >= 15;                 // 'w' (outdoor): 4-byte count / index
-      const cnt = be(r, 9, w ? 4 : 2);
-      if (cnt > 0) { slot = s; wide = w; info = { oldest: be(r, 1, 4), newest: be(r, 5, 4), count: cnt, interval: be(r, w ? 13 : 11, 2) }; break; }
-    }
-    if (slot < 0) throw new Error("記録の入ったスロットがありません");
-    modelName = wide ? "4バイト形式（屋外用など）" : "2バイト形式（Meter など）";
-    log(`slot ${slot} count=${info.count} interval=${info.interval}s ${new Date(info.oldest * 1000).toLocaleString()} - ${new Date(info.newest * 1000).toLocaleString()}`);
-
-    // 3) read the last N readings, 6 at a time
-    const want = Math.min(info.count, Math.ceil(Number($("hours").value) * 3600 / info.interval));
-    let start = info.count - want; start -= start % 2;   // keep pairs aligned
-    const total = info.count - start;
-    $("prog").hidden = false; $("prog").max = total; $("prog").value = 0;
-    const t0 = performance.now();
-    for (let idx = start; idx < info.count; idx += 6) {
-      const n = Math.min(6, info.count - idx) + (Math.min(6, info.count - idx) % 2);
-      const req = [0x57, 0x0f, 0x3c, slot]; putBE(req, idx, wide ? 4 : 2); req.push(n);
-      let r;
-      for (let tries = 0; ; tries++) {
-        try { r = await link.cmd(req); break; } catch (e) { if (tries >= 2) throw e; log("再試行 " + idx); await sleep(200); }
-      }
-      if (r[0] !== 1) throw new Error(`読み出しエラー ${r[0]} (index ${idx})`);
-      decodePairs(r.slice(1)).forEach((v, k) => {
-        const i = idx + k; if (i < info.count) rows.push({ t: new Date((info.oldest + i * info.interval) * 1000), temp: v.temp, hum: v.hum });
-      });
-      $("prog").value = rows.length;
-      $("status").textContent = `読み出し中 ${rows.length} / ${total} 件`;
-    }
-    const sec = (performance.now() - t0) / 1000;
-    log(`read ${rows.length} rows in ${sec.toFixed(1)} s (${(rows.length / sec).toFixed(1)} rows/s)`);
-    $("status").textContent = `読み出し完了: ${rows.length} 件、${sec.toFixed(1)} 秒`;
-    gatt.disconnect();
-    show();
-  } catch (e) {
-    const msg = errText(e);
-    log("error " + msg); $("status").innerHTML = '<span class="warn">' + msg + "</span>";
-    try { if (dev && dev.gatt.connected) dev.gatt.disconnect(); } catch (_) {}
-  } finally { $("go").disabled = false; }
+    const info = await slotInfo(link);
+    log(`slot ${info.slot} count=${info.count} interval=${info.interval}s newest=${new Date(info.newest * 1000).toLocaleString()}`);
+    let start;
+    if (rec && rec.lastTs) start = info.count - Math.floor((info.newest - rec.lastTs) / info.interval);
+    else start = info.count - Math.ceil(firstDays * DAY / info.interval);
+    const res = await readRange(link, info, start, dev.id);
+    const r2 = Object.assign({ id: dev.id, name: "温湿度計" }, rec || {},
+      { kind: info.wide ? "w" : "T", interval: info.interval, lastTs: info.newest, lastRead: Date.now() });
+    await putDevice(r2);
+    status(res.total ? `読み出し完了: ${res.total} 件、${res.sec.toFixed(1)} 秒` : "新しい記録はありませんでした。");
+    return r2;
+  } finally { try { gatt.disconnect(); } catch (_) {} $("prog").hidden = true; }
 }
 
-function show() {
-  if (!rows.length) return;
-  $("result").hidden = false;
-  $("model").textContent = modelName;
-  $("count").textContent = rows.length + " 件";
-  const last = rows[rows.length - 1];
+// ---------------------------------------------------------------- UI
+const known = new Map();       // id -> BluetoothDevice (permitted in this browser)
+let busy = false, curInterval = 120;
+
+async function refreshKnown() {
+  if (navigator.bluetooth && navigator.bluetooth.getDevices) {
+    try { (await navigator.bluetooth.getDevices()).forEach(d => known.set(d.id, d)); log("getDevices: " + known.size); }
+    catch (e) { log("getDevices error: " + errText(e)); }
+  } else log("getDevices: unsupported");
+}
+
+async function renderDevices() {
+  const list = await getDevicesDb();
+  if (!list.length) { $("view").hidden = true; return; }
+  $("devs").innerHTML = list.map(d => `<div class="dev" data-id="${esc(d.id)}">
+      <div><b>${esc(d.name)}</b> <span class="mut">${d.kind === "w" ? "屋外用（1分間隔）" : "2分間隔"}</span></div>
+      <div class="mut">最終読み出し: ${d.lastRead ? fmtTime(new Date(d.lastRead)) : "-"}　記録の最新: ${d.lastTs ? fmtTime(new Date(d.lastTs * 1000)) : "-"}</div>
+      <button class="small" data-act="read">続きを読み出す</button><button class="small sub" data-act="rename">名前を変える</button><button class="small sub" data-act="del">削除</button>
+    </div>`).join("");
+  const sel = $("vdev"), cur = sel.value;
+  sel.innerHTML = list.map(d => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join("");
+  if (cur && list.some(d => d.id === cur)) sel.value = cur;
+  $("view").hidden = false;
+}
+
+function showError(err) { log("error " + errText(err)); status(err && err.message ? err.message : errText(err), true); }
+
+async function onDevAction(e) {
+  const btn = e.target.closest("button[data-act]"); if (!btn || busy) return;
+  const id = btn.closest(".dev").dataset.id, act = btn.dataset.act;
+  const rec = (await getDevicesDb()).find(d => d.id === id);
+  if (act === "rename") {
+    const name = prompt("名前（例: 畑の東側）", rec.name); if (!name) return;
+    rec.name = name.slice(0, 40); await putDevice(rec); await renderDevices(); await showView(); return;
+  }
+  if (act === "del") {
+    if (!confirm(`「${rec.name}」と、この端末に保存した記録を削除します。温湿度計本体の記録は消えません。`)) return;
+    await deleteDevice(id); await renderDevices(); await showView(true); return;
+  }
+  busy = true;
+  try {
+    let dev = known.get(id);
+    if (!dev) {
+      // This browser does not remember the permission: pick it again (the id may stay the same).
+      status("一覧からこの温湿度計をもう一度選んでください。");
+      dev = await pick();
+      if (dev.id !== id) throw new Error("選んだ機器は、この温湿度計ではありません（別の機器として登録するなら「温湿度計を追加」から）。");
+    }
+    await readDevice(dev, rec, 7);
+    known.set(dev.id, dev);
+    $("vdev").value = dev.id;
+    await renderDevices(); await showView(true);
+  } catch (err) { showError(err); }
+  finally { busy = false; }
+}
+
+function pick() {
+  const bt = navigator.bluetooth;
+  if ($("all").checked) return bt.requestDevice({ acceptAllDevices: true, optionalServices: [SVC] });
+  return bt.requestDevice({ filters: [{ manufacturerData: [{ companyIdentifier: 0x0969 }] }, { services: [0xfd3d] }], optionalServices: [SVC] });
+}
+
+async function onAdd() {
+  if (busy) return;
+  if (!navigator.bluetooth) { status("このブラウザは Web Bluetooth に対応していません。iPhone では Bluefy などで開いてください。", true); return; }
+  busy = true;
+  try {
+    const dev = await pick();
+    const list = await getDevicesDb();
+    const old = list.find(d => d.id === dev.id);
+    const r2 = await readDevice(dev, old, Number($("first").value));
+    if (!old) { r2.name = (r2.kind === "w" ? "屋外用" : "温湿度計") + " " + (list.length + 1); await putDevice(r2); }
+    known.set(dev.id, dev);
+    $("vdev").value = dev.id;
+    await renderDevices(); await showView(true);
+  } catch (err) { showError(err); }
+  finally { busy = false; }
+}
+
+// ---------------------------------------------------------------- view: chart, degree days, CSV
+let viewRows = [];
+async function showView(resetDates) {
+  const list = await getDevicesDb(); if (!list.length) return;
+  const rec = list.find(d => d.id === $("vdev").value) || list[0];
+  $("vdev").value = rec.id; curInterval = rec.interval || 120;
+  if (resetDates || !$("from").value || !$("to").value) {
+    const end = rec.lastTs ? new Date(rec.lastTs * 1000) : new Date();
+    $("to").value = fmtDate(end);
+    $("from").value = fmtDate(new Date(end.getTime() - 6 * DAY * 1000));
+  }
+  const from = new Date($("from").value + "T00:00:00").getTime() / 1000;
+  const to = new Date($("to").value + "T23:59:59").getTime() / 1000;
+  viewRows = (await getReadings(rec.id, from, to)).map(r => ({ t: new Date(r.ts * 1000), ts: r.ts, temp: r.temp, hum: r.hum }));
+  $("count").textContent = viewRows.length + " 件";
+  $("csvbox").hidden = true;
+  if (!viewRows.length) { $("latest").textContent = "-"; $("chart").innerHTML = '<div class="mut">この期間の記録はありません。</div>'; $("gdd").textContent = "-"; $("gddnote").textContent = ""; return; }
+  const last = viewRows[viewRows.length - 1];
   $("latest").textContent = `${last.temp.toFixed(1)}℃ / ${last.hum}%`;
-  drawChart(); calcGdd();
+  drawChart(downsample(viewRows, 600)); calcGdd();
 }
 
-function drawChart() {
+function downsample(rows, max) {
+  if (rows.length <= max) return rows;
+  const step = rows.length / max, out = [];
+  for (let i = 0; i < max; i++) {
+    const a = Math.floor(i * step), b = Math.max(a + 1, Math.floor((i + 1) * step));
+    let st = 0, sh = 0; for (let k = a; k < b; k++) { st += rows[k].temp; sh += rows[k].hum; }
+    out.push({ t: rows[Math.floor((a + b) / 2)].t, temp: st / (b - a), hum: sh / (b - a) });
+  }
+  return out;
+}
+
+function drawChart(rows) {
   const W = 680, H = 260, L = 40, R = 40, T = 10, B = 30;
   const xs = rows.map(r => r.t.getTime()), x0 = xs[0], x1 = xs[xs.length - 1] || x0 + 1;
   const tv = rows.map(r => r.temp), tmin = Math.floor(Math.min(...tv) - 1), tmax = Math.ceil(Math.max(...tv) + 1);
@@ -230,40 +383,72 @@ function drawChart() {
   let g = "";
   for (let i = 0; i <= 4; i++) { const v = tmin + (tmax - tmin) * i / 4, y = YT(v);
     g += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="var(--line)"/><text x="${L - 4}" y="${y + 4}" font-size="11" text-anchor="end" fill="var(--t)">${v.toFixed(0)}</text><text x="${W - R + 4}" y="${YH(100 * i / 4) + 4}" font-size="11" fill="var(--h)">${25 * i}</text>`; }
-  const fmt = d => `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  g += `<text x="${L}" y="${H - 8}" font-size="11" fill="var(--mut)">${fmt(rows[0].t)}</text><text x="${W - R}" y="${H - 8}" font-size="11" text-anchor="end" fill="var(--mut)">${fmt(rows[rows.length - 1].t)}</text>`;
+  g += `<text x="${L}" y="${H - 8}" font-size="11" fill="var(--mut)">${fmtTime(rows[0].t)}</text><text x="${W - R}" y="${H - 8}" font-size="11" text-anchor="end" fill="var(--mut)">${fmtTime(rows[rows.length - 1].t)}</text>`;
   $("chart").innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="温度と湿度の推移">${g}
     <polyline fill="none" stroke="var(--h)" stroke-width="1.5" opacity=".7" points="${pt(YH, "hum")}"/>
     <polyline fill="none" stroke="var(--t)" stroke-width="2" points="${pt(YT, "temp")}"/></svg>
     <div class="mut"><span style="color:var(--t)">━ 温度（左軸 ℃）</span>　<span style="color:var(--h)">━ 湿度（右軸 %）</span></div>`;
 }
 
-// Growing degree days: sum over days of max(0, daily mean - base). Days with partial data are counted as partial.
+// Growing degree days over whole days only: sum of max(0, daily mean - base).
 function calcGdd() {
-  const base = Number($("base").value);
+  const base = Number($("base").value), perDay = DAY / curInterval;
   const days = new Map();
-  for (const r of rows) { const k = r.t.toDateString(); const d = days.get(k) || { s: 0, n: 0 }; d.s += r.temp; d.n++; days.set(k, d); }
-  let sum = 0, partial = 0;
-  for (const d of days.values()) { sum += Math.max(0, d.s / d.n - base); }
-  const perDay = rows.length > 1 ? 86400000 / ((rows[rows.length - 1].t - rows[0].t) / (rows.length - 1)) : 0;
-  for (const d of days.values()) if (d.n < perDay * 0.9) partial++;
-  $("gdd").textContent = sum.toFixed(1) + " ℃・日";
-  $("gddnote").textContent = `${days.size} 日分` + (partial ? `（うち ${partial} 日はデータが一部だけ）` : "");
+  for (const r of viewRows) { const k = fmtDate(r.t); const d = days.get(k) || { s: 0, n: 0 }; d.s += r.temp; d.n++; days.set(k, d); }
+  let sum = 0, full = 0, skipped = 0;
+  for (const d of days.values()) {
+    if (d.n >= perDay * 0.9) { sum += Math.max(0, d.s / d.n - base); full++; } else skipped++;
+  }
+  $("gdd").textContent = full ? sum.toFixed(1) + " ℃・日" : "-";
+  $("gddnote").textContent = `${full} 日分` + (skipped ? `（記録が足りない ${skipped} 日は除外）` : "");
 }
 
-function saveCsv() {
-  const lines = ["datetime,temperature_c,humidity_pct"].concat(rows.map(r => {
-    const d = r.t, p = n => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())},${r.temp.toFixed(1)},${r.hum}`;
-  }));
-  const blob = new Blob(["﻿" + lines.join("\r\n") + "\r\n"], { type: "text/csv" });
-  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "switchbot_history.csv"; a.click();
+function csvText() {
+  const name = $("vdev").selectedOptions[0] ? $("vdev").selectedOptions[0].text : "";
+  return ["datetime,temperature_c,humidity_pct,meter"].concat(viewRows.map(r => {
+    const d = r.t;
+    return `${fmtDate(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())},${r.temp.toFixed(1)},${r.hum},"${name.replace(/"/g, '""')}"`;
+  })).join("\r\n") + "\r\n";
 }
 
-$("go").addEventListener("click", run);
-$("base").addEventListener("input", () => rows.length && calcGdd());
-$("csv").addEventListener("click", saveCsv);
-if (!navigator.bluetooth) $("status").innerHTML = '<span class="warn">このブラウザは Web Bluetooth に対応していません。iPhone では Bluefy などで開いてください。</span>';
+// iOS in-app browsers often ignore <a download>: try the share sheet first, then a download, and always show the text.
+async function onCsv() {
+  if (!viewRows.length) return;
+  const text = csvText();
+  $("csvtext").value = text; $("csvbox").hidden = false;
+  const fname = `switchbot_${$("from").value}_${$("to").value}.csv`;
+  let file = null;
+  try { file = new File(["﻿" + text], fname, { type: "text/csv" }); } catch (_) {}
+  try {
+    if (file && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: fname }); log("csv: shared"); return; }
+    log("csv: share not available");
+  } catch (e) { log("share error: " + errText(e)); }
+  try {
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["﻿" + text], { type: "text/csv" }));
+    a.download = fname; document.body.appendChild(a); a.click(); a.remove(); log("csv: download link clicked");
+  } catch (e) { log("download error: " + errText(e)); }
+}
+
+async function onCopy() {
+  try { await navigator.clipboard.writeText($("csvtext").value); status("CSV をコピーしました。"); }
+  catch (e) { $("csvtext").focus(); $("csvtext").select(); try { document.execCommand("copy"); } catch (_) {} status("CSV を選択しました。コピーしてください。"); }
+}
+
+(async function init() {
+  if (!navigator.bluetooth) status("このブラウザは Web Bluetooth に対応していません。iPhone では Bluefy などで開いてください。", true);
+  $("devs").addEventListener("click", onDevAction);
+  $("add").addEventListener("click", onAdd);
+  $("vdev").addEventListener("change", () => showView(true));
+  $("from").addEventListener("change", () => showView());
+  $("to").addEventListener("change", () => showView());
+  $("base").addEventListener("input", () => { if (viewRows.length) calcGdd(); });
+  $("csv").addEventListener("click", onCsv);
+  $("copy").addEventListener("click", onCopy);
+  try { db = await openDb(); } catch (e) { status("この端末に記録を保存できません: " + errText(e), true); return; }
+  await refreshKnown();
+  await renderDevices();
+  await showView(true);
+})();
 </script>
 </body>
 </html>
