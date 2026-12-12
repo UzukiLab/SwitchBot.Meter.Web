@@ -132,7 +132,9 @@ async function run() {
     dev = await pickDevice();
     $("status").textContent = "接続中: " + (dev.name || dev.id); log("device " + (dev.name || "") + " " + dev.id);
     const gatt = await dev.gatt.connect();
-    const svc = await gatt.getPrimaryService(SVC);
+    let svc;
+    try { svc = await gatt.getPrimaryService(SVC); }
+    catch (e) { gatt.disconnect(); throw new Error("選んだ機器は SwitchBot の温湿度計ではないようです。一覧の別の機器を選んでください。（" + e.message + "）"); }
     const wr = await svc.getCharacteristic(WR), nt = await svc.getCharacteristic(NT);
     await nt.startNotifications();
     const link = new Link(wr, nt);
