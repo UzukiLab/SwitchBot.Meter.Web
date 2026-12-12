@@ -30,7 +30,7 @@
 <body>
 <main>
   <h1>畑の温湿度（試作）</h1>
-  <div class="mut">版: 2026-12-12c</div>
+  <div class="mut">版: 2026-12-12d</div>
   <p class="mut">SwitchBot 温湿度計の本体に残っている履歴を、Bluetooth で直接読み出します。iPhone では Bluefy などの Web Bluetooth 対応ブラウザで開いてください。非公式の方法なので、ファームウェアの更新で使えなくなることがあります。</p>
 
   <div class="card">
@@ -123,7 +123,7 @@ function decodePairs(u8) {
 // service data 0xFD3D (older 0x0D00); the 128-bit service UUID is usually not in the advertisement.
 async function pickDevice() {
   const bt = navigator.bluetooth;
-  if ($("all").checked) { log("filter: all devices"); return bt.requestDevice({ acceptAllDevices: true, optionalServices: [SVC] }); }
+  if ($("all").checked) { log("filter: all devices"); return bt.requestDevice({ acceptAllDevices: true, optionalServices: [SVC, 0xfd3d, 0x180a, 0x1800] }); }
   const full = [
     { manufacturerData: [{ companyIdentifier: 0x0969 }] },
     { manufacturerData: [{ companyIdentifier: 0x0059 }] },
@@ -145,11 +145,14 @@ async function run() {
     dev = await pickDevice();
     $("status").textContent = "接続中: " + (dev.name || dev.id); log("device " + (dev.name || "") + " " + dev.id);
     log("step: connect");
-    const gatt = await dev.gatt.connect();
+    const gatt = await Promise.race([dev.gatt.connect(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("15 秒以内に接続できませんでした。温湿度計に近づけて、もう一度試してください。")), 15000))]);
     log("step: connected=" + gatt.connected + ", get service");
     let svc;
     try { svc = await gatt.getPrimaryService(SVC); }
-    catch (e) { log("service error: " + errText(e)); try { gatt.disconnect(); } catch (_) {} throw new Error("選んだ機器は SwitchBot の温湿度計ではないようです。一覧の別の機器を選んでください。（" + errText(e) + "）"); }
+    catch (e) { log("service error: " + errText(e));
+      try { const all = await gatt.getPrimaryServices(); log("services: " + (all.map(x => x.uuid).join(", ") || "(none)")); }
+      catch (e2) { log("services list error: " + errText(e2)); } try { gatt.disconnect(); } catch (_) {} throw new Error("選んだ機器は SwitchBot の温湿度計ではないようです。一覧の別の機器を選んでください。（" + errText(e) + "）"); }
     log("step: characteristics");
     const wr = await svc.getCharacteristic(WR), nt = await svc.getCharacteristic(NT);
     log("step: notifications");
